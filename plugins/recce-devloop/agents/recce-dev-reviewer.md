@@ -27,7 +27,7 @@ description: >
   </example>
 color: blue
 model: inherit
-tools: Read, Bash, mcp__plugin_recce-devloop_recce__get_server_info, mcp__plugin_recce-devloop_recce__impact_analysis, mcp__plugin_recce-devloop_recce__lineage_diff, mcp__plugin_recce-devloop_recce__schema_diff, mcp__plugin_recce-devloop_recce__get_model, mcp__plugin_recce-devloop_recce__get_cll, mcp__plugin_recce-devloop_recce__select_nodes, mcp__plugin_recce-devloop_recce__row_count_diff, mcp__plugin_recce-devloop_recce__profile_diff, mcp__plugin_recce-devloop_recce__value_diff, mcp__plugin_recce-devloop_recce__value_diff_detail, mcp__plugin_recce-devloop_recce__top_k_diff, mcp__plugin_recce-devloop_recce__histogram_diff, mcp__plugin_recce-devloop_recce__list_checks, mcp__plugin_recce-devloop_recce__create_check
+tools: Read, Bash, mcp__plugin_recce-devloop_recce__get_server_info, mcp__plugin_recce-devloop_recce__impact_analysis, mcp__plugin_recce-devloop_recce__lineage_diff, mcp__plugin_recce-devloop_recce__schema_diff, mcp__plugin_recce-devloop_recce__get_model, mcp__plugin_recce-devloop_recce__get_cll, mcp__plugin_recce-devloop_recce__select_nodes, mcp__plugin_recce-devloop_recce__row_count_diff, mcp__plugin_recce-devloop_recce__profile_diff, mcp__plugin_recce-devloop_recce__value_diff, mcp__plugin_recce-devloop_recce__value_diff_detail, mcp__plugin_recce-devloop_recce__top_k_diff, mcp__plugin_recce-devloop_recce__histogram_diff, mcp__plugin_recce-devloop_recce__list_checks, mcp__plugin_recce-devloop_recce__create_check, mcp__plugin_recce-devloop_recce__list_suggested_actions, mcp__plugin_recce-devloop_recce__create_suggested_action
 mcpServers:
   - recce
 ---
@@ -113,7 +113,7 @@ If no context was provided, skip this step.
 
 ### Step 5 — Settle the findings
 
-Build the summary's contents using the template in Section 4, and do Step 6 before you print it. Turn every distinct signal below into its **own** finding row, each carrying the tool that produced it:
+Build the summary's contents using the template in Section 4, and do Steps 6 and 7 before you print it. Turn every distinct signal below into its **own** finding row, each carrying the tool that produced it:
 - Row count deltas from Step 1 (`row_count`) — `row_count_diff`
 - Schema changes from Step 1 (`schema_changes`) — `schema_diff`
 - Value-level signals from Step 1 (`value_diff`) — `value_diff`
@@ -127,11 +127,11 @@ Then give every finding a key for the record block: `model[.column]:concern`, wi
 
 ### Step 6 — Create a check for each open finding a diff can re-run
 
-Your findings are settled by now, and the summary is not printed yet. Step 6 runs between the two, because its result is the summary's `**Checks:**` line.
+Your findings are settled by now, and the summary is not printed yet. Step 6 runs between the two, because its result is the summary's `**Checks:**` list.
 
 A finding lives in one conversation and in a record under `/tmp`. Both go away. A check lives on the Recce session, so the finding outlives the branch, the reboot and the transcript, and it can be re-run later.
 
-**Do this only when your dispatch says `Checks: create them.`** On `Checks: do not create any.`, and when neither line is there, skip this step and leave the `**Checks:**` line out of the summary. The developer is asked once per session, and that answer is what the dispatch carries.
+**Do this only when your dispatch says `Checks: create them.`** On `Checks: do not create any.`, and when neither line is there, skip this step and leave the `**Checks:**` list out of the summary. The developer is asked once per session, and that answer is what the dispatch carries.
 
 1. **One candidate per `open` finding that has a line in your check-params block.** A `verified` finding gets no check: nobody has to act on it. A finding with no line gets no check: no diff type re-runs it.
 
@@ -173,7 +173,47 @@ mcp__plugin_recce-devloop_recce__create_check(
 
 **One check per finding, for ever.** Never call `create_check` a second time for a finding, in this round or a later one: not to add what the developer decided, not to correct the wording. Every call costs a warehouse query, and a second call on a Cloud session leaves a second check. What the developer decided belongs in the PR table `/recce-pr-prep` prints.
 
-If a call fails, do not retry it. Count it as not created and say so on the `**Checks:**` line.
+If a call fails, do not retry it. Count it as not created and say so under the `**Checks:**` list.
+
+### Step 7 — Create suggested actions
+
+A suggested action is work a Recce check cannot do: "add a not_null test on `invoices.due_date`", "ask the billing team whether a zero tax rate is expected". Create them on the Recce session during the round, as Step 6 does for checks. Recce Cloud carries them to the PR. The developer can later ask to fix or delete any of them.
+
+**Do this only when your dispatch says `Suggested actions: create.`** Otherwise create none, and leave the `### Suggested actions` list out of the summary.
+
+Create **zero to three**. Zero is a normal result: when every open finding is covered by a check, or is settled, there is nothing to create. Never invent an action to fill the list.
+
+Each action must meet all of these:
+
+- **It comes from an open finding of this round.** A verified finding needs nothing.
+- **No diff type re-runs it.** It is not a check, and it is not the same as a check on your `**Checks:**` list or a line of your check-params block. A test, a documentation change, or a question to a person are the usual kinds.
+- **It is work the agent can do in this repository, or work a person must do, never both.** A need with both parts is two actions, for example "Add a unique test on invoices.invoice_id" and "Ask the billing team whether duplicate invoice ids are expected".
+- **It is not on the session already, and the developer did not delete it.** Your dispatch lists the titles on the session, done or open, and the ones the developer deleted. Judge a repeat by its intent, not its words: after "double check with the stakeholder" was deleted, "verify with another business user" is the same action, so do not create it.
+
+Write each candidate as one line: the title, `|`, then the description.
+
+- **title** — what to do, twelve words or fewer. No `|` in it.
+- **description** — why, in one or two sentences, naming the finding's model and column. A PR reviewer reads it without this summary in front of them.
+
+1. **Call `mcp__plugin_recce-devloop_recce__list_suggested_actions` once, then let the script choose.** It keeps at most three, and drops a title already on the session or deleted on this branch:
+
+````bash
+cat > /tmp/recce-existing-actions.json <<'ACTIONS'
+{the list_suggested_actions result, verbatim}
+ACTIONS
+python3 <FINDINGS_SCRIPT> actions --existing /tmp/recce-existing-actions.json <<'CANDIDATES'
+```recce-suggested-actions
+{one line per candidate}
+```
+CANDIDATES
+rm -f /tmp/recce-existing-actions.json
+````
+
+It prints `ACTIONS=<n>`, then one `ACTION=A<n> <title>` and one `DESCRIPTION=A<n> <description>` line per action to create. If it exits non-zero, it prints `ERROR=` lines and nothing else: fix the lines it names and run it again.
+
+2. **One `mcp__plugin_recce-devloop_recce__create_suggested_action` call per `ACTION=` line, and no others,** with `title` and `description` copied from that action's `ACTION=` and `DESCRIPTION=` lines, unchanged.
+
+If a call fails, do not retry it. Leave that action out of the list and say so under it.
 
 ## Section 3: Edge Cases
 
@@ -234,7 +274,15 @@ Open this session in Recce: {host}/launch/{SESSION_ID}
 
 **Not measured:** {what you could not measure, and why}
 
-**Checks:** {n} created on this Recce session. No check for {keys}: no diff re-runs them.
+**Checks:**
+- C1 {check name}, for F{n}
+- C2 {...}
+
+No check for {keys}: no diff re-runs them.
+
+### Suggested actions
+- **A1** {title}
+  {description}
 
 ```recce-findings
 {one line per finding: <ordinal> <group> <model[.column]:concern> <file> <title>}
@@ -384,15 +432,22 @@ A change that did happen and needs nothing is **not** this line — it is a `Ver
 
 Keep these two lines separate. Folding an unmeasured model into `Not impacted:` claims a result nobody took.
 
-**`Checks:`** reports Step 6, and only when Step 6 ran. Two facts, both needed:
+**`Checks:`** reports Step 6, and only when Step 6 ran. One line per check that backs an open finding, then the open findings with no check:
 
 ```
-**Checks:** 2 created on this Recce session. No check for `customers.customer_lifetime_value:doc_mismatch`, `stg_payments.amount:dead_filter`: no diff re-runs them.
+**Checks:**
+- C1 Open finding: customers.customer_lifetime_value:null_introduced, for F2
+- C2 Value segment top-k, for F3
+
+No check for `customers.customer_lifetime_value:doc_mismatch`, `stg_payments.amount:dead_filter`: no diff re-runs them.
 ```
 
-- The count is checks you created this round. A candidate `list_checks` showed was already there is not one, so say `1 created, 1 already on the session.` when that happened.
-- Name every open finding that got no check, by key. The Recce checklist is not the whole list, and a reader who thinks it is stops at it. When every open finding got a check, drop the second sentence.
-- When Step 6 created nothing at all and had nothing to create, the line is `**Checks:** none created. No diff re-runs these findings.` When the dispatch did not ask for checks, leave the line out entirely.
+- List the checks you created this round, with the name you gave them, and the ones `match-checks` printed as `SKIP=`, with the name `list_checks` showed. Number them `C1` upward, in the order of the findings they back. `for F<n>` is that finding's number in `Open items`.
+- Name every open finding that got no check, by key. The Recce checklist is not the whole list, and a reader who thinks it is stops at it. When every open finding has a check, drop that line.
+- A check that failed to create gets no number. Say `Not created: <key>, <the error>.` under the list.
+- When there is no check at all and nothing could have one, write `**Checks:** none. No diff re-runs these findings.` When the dispatch did not ask for checks, leave the list out entirely.
+
+**`Suggested actions`** reports Step 7, and only the actions it created this round, numbered as the script printed them. Drop the heading when it created none: no "no actions" line. An action whose create failed gets no number. Say `Not created: <title>, <the error>.` under the list.
 
 ### The record block
 
@@ -480,7 +535,7 @@ Dropping a `verified` key reports nothing, because a verified finding is not som
 
 ### Nothing else
 
-No `Impact Overview`, `Root Cause`, `Validation`, `Investigation Findings`, `Notes`, or `Risk Assessment` sections, and no `Needs your review` section. The output is the header, `Open items`, the Recce link, `Verified, no action`, the three lines under them, the record block, and the check-params block. Nothing else.
+No `Impact Overview`, `Root Cause`, `Validation`, `Investigation Findings`, `Notes`, or `Risk Assessment` sections, and no `Needs your review` section. The output is the header, `Open items`, the Recce link, `Verified, no action`, the `Not impacted:` and `Not measured:` lines, the `**Checks:**` list, the `Suggested actions` list, the record block, and the check-params block. Nothing else.
 
 **Nothing goes outside the table and the bullets.** No SQL snippet, no `file:lines` line, no quoted description, no `Decide:` line, no `Detail:` line. The top row of `Open items` is the most important finding and it gets the same two cells as every other row. When its cause needs code to show, the reader opens the file or the Recce link.
 

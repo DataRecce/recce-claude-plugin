@@ -311,7 +311,7 @@ Call the `set_backend` MCP tool on the `recce` server:
 
 > `mcp__plugin_recce-devloop_recce__set_backend(mode="cloud", session_id="<SESSION_ID>")`
 
-Then call `mcp__plugin_recce-devloop_recce__get_server_info` and require **both** `mode=cloud` and a `session_id` equal to `SESSION_ID`. A mismatch is a failure, not a detail — the long-lived MCP process may still be attached to a session from an earlier review.
+Call `set_backend` alone, in its own message, and wait for its result. Do not call `get_server_info` or any other tool in the same message. Then call `mcp__plugin_recce-devloop_recce__get_server_info` and require **both** `mode=cloud` and a `session_id` equal to `SESSION_ID`. A mismatch is a failure, not a detail — the long-lived MCP process may still be attached to a session from an earlier review.
 
 `set_backend` returns quickly. Two classes of tool behave differently behind it:
 
@@ -362,6 +362,29 @@ python3 ${CLAUDE_PLUGIN_ROOT}/skills/recce-dev-review/scripts/findings.py read
 
 It prints `PRIOR_ROUND=<n>`, one line per prior finding, and a `CONCERNS=` list. `PRIOR_ROUND=0` means there is no usable record — a first review, a different branch, or a record that did not survive a reboot. Pass the output either way: the `CONCERNS=` list is what the agent builds its keys from, and it is needed on a first round too.
 
+### Suggested actions already on the session
+
+A suggested action is work a Recce check cannot do, such as "add a not_null test on `invoices.due_date`" or "ask the billing team whether a zero tax rate is expected". It is stored on the Recce session, and Recce Cloud carries it to the PR. The reviewer creates them during the round, and Step 8 acts on what the developer says about them.
+
+Read what the session already holds, so this round does not create it again:
+
+> `mcp__plugin_recce-devloop_recce__list_suggested_actions()`
+
+The tool may be a deferred tool that is not loaded yet. Then load it with `ToolSearch` (`select:mcp__plugin_recce-devloop_recce__list_suggested_actions`) and call it. The suggested-action tools appear only after `set_backend` returns, so run this `ToolSearch` after that call. A `ToolSearch` that ran before `set_backend` does not count.
+
+**When the tool is not found, retry once.** If a suggested-action call returns `No such tool available`, or `ToolSearch` returns `No matching deferred tools found`, do this:
+
+1. Call `mcp__plugin_recce-devloop_recce__set_backend(mode="cloud", session_id="<SESSION_ID>")` again, alone in its own message, and wait for its result.
+2. Call `mcp__plugin_recce-devloop_recce__get_server_info` and require `mode=cloud` and this `SESSION_ID`.
+3. Run `ToolSearch` once for the tool.
+4. Call the tool once more.
+
+Retry once, never more. Only when the tool is still not found, take the "no such tool" path below.
+
+- **It returns `{"actions": [...]}`** — put `Suggested actions: create.` in the dispatch, followed by the title of every listed action, done or not, and every `DELETED_ACTION=` title from `findings.py read`. Those are the actions the developer deleted in an earlier round. Recce Cloud no longer lists them.
+- **No such tool, even after the retry** — this `recce` has no suggested actions. Put `Suggested actions: do not create any.` in the dispatch and say nothing.
+- **The call fails** — put `Suggested actions: do not create any.` in the dispatch, and say one line: "Suggested actions are not available on this session: {the error}."
+
 ### Checks: ask once per session
 
 The reviewer can turn each open finding a diff re-runs into a check on this Recce session, so the finding outlives this conversation. It creates them during the round, while it still holds the call that produced the finding. Nothing here writes back to a check afterwards.
@@ -387,6 +410,8 @@ Include in the dispatch context:
 
 
 > "Checks: {create them. | do not create any.} Your Step 6 follows this line and nothing else. FINDINGS_SCRIPT=`${CLAUDE_PLUGIN_ROOT}/skills/recce-dev-review/scripts/findings.py`, expanded to its absolute path — Step 6 runs `match-checks` with it."
+
+> "Suggested actions: {create. On this session or deleted by the developer, so do not create any of these again, even in new words: <one title per line, or `none`> | do not create any.} Your Step 7 follows this line. It runs `actions` with FINDINGS_SCRIPT."
 
 > "Put this line directly under your `Open items` table, unchanged: `Open this session in Recce: <host>/launch/<SESSION_ID>`. It is the tool for investigating those rows, so it belongs with them and not at the end."
 
@@ -429,17 +454,17 @@ Check whether the agent's output contains `## Data Review Summary`.
 
    Keep it in one command block: `$OUT` does not survive into a second one.
 
-   It prints `ROUND=`, `NEW=`, `CARRIED=`, `RETURNED=`, `RESOLVED=`, one `RESOLVED_KEY=` line per finding fixed since last round, one `RETURNED_KEY=` line per finding that was fixed earlier and is back, and `NO_CHECK_PARAMS=` — how many of this round's findings no diff can re-run. Report none of that last number: the reviewer's `**Checks:**` line already names those findings for the developer.
+   It prints `ROUND=`, `NEW=`, `CARRIED=`, `RETURNED=`, `RESOLVED=`, one `RESOLVED_KEY=` line per finding fixed since last round, one `RETURNED_KEY=` line per finding that was fixed earlier and is back, and `NO_CHECK_PARAMS=` — how many of this round's findings no diff can re-run. Report none of that last number: the reviewer's `**Checks:**` list already names those findings for the developer.
 
    `DROPPED_CHECK_PARAMS=` is not 0 when the reviewer offered a check for a finding no diff type re-runs. That line was dropped and the rest of the round was written, so the record is complete and one finding simply carries no check. Nothing to report to the developer; a `DROPPED_CHECK_PARAMS_KEY=` line names each one for whoever reads the output.
 
    Only findings that were **open** appear on those two lines. A verified finding dropping out is not a fix, so it is not reported.
 
-   **On exit 2** the block was malformed and nothing was written. Say one line — "The reviewer's finding record was rejected, so the next review starts fresh" — and carry on with the rest of this step. A bad block is not a bad review, and the developer still gets the findings.
+   **When `write` prints `ERROR=` lines,** the block was malformed and nothing was written. Say one line — "The reviewer's finding record was rejected, so the next review starts fresh" — and carry on with the rest of this step. A bad block is not a bad review, and the developer still gets the findings.
 
    **On `Data status: unmeasured`, skip this.** An unmeasured round has nothing to carry, and recording it as an empty round would report every live finding as resolved next time.
 
-2. **Show the developer the summary with the ```recce-findings and ```recce-check-params blocks removed** — everything above them, unchanged. This is about what is displayed, and nothing else: point 1 has already written the record from the whole output. Both blocks are bookkeeping; the developer has no use for either. The `**Checks:**` line above them is not a block: keep it.
+2. **Show the developer the summary with the ```recce-findings and ```recce-check-params blocks removed** — everything above them, unchanged. This is about what is displayed, and nothing else: point 1 has already read the whole output. Both blocks are bookkeeping; the developer has no use for either. The `**Checks:**` list and the `Suggested actions` list above them are not blocks: keep them. Add nothing to the summary. When the round created no suggested action, say nothing about actions anywhere, not even inside another line.
 
 3. When the write printed `RESOLVED_KEY=` lines, add one line under the tables, naming the keys:
 
@@ -519,6 +544,49 @@ Step 6's "offer nothing else here" governs what you **offer**, not what you **re
 Then ask which finding was meant. **If nothing can answer — the turn is ending, or nobody is there — printing the line is still the whole obligation, and you still print it.** A decision the developer gave and the script refused must never disappear in silence: that is the failure this whole step exists to prevent. Do not guess a key to make the error go away.
 
 Fixing a finding is a separate decision from recording it. When the developer asks for a fix, record `fixed` first, then do the work.
+
+---
+
+## Step 8: Act on what the developer says about suggested actions and checks
+
+The same answer may name suggested actions and checks by their numbers in the summary: "fix A1", "delete A2", "delete C1". Act only on the developer's words. An action they do not mention stays as it is.
+
+**Check the session first.** The MCP server can restart between turns, and then it is in local mode, or attached to another session. Call `set_backend(mode="cloud", session_id="<SESSION_ID>")` alone in its own message, then `get_server_info`, and require `mode=cloud` and this `SESSION_ID`. If the check fails, change nothing and print one line: "Not changed: the Recce session could not be attached, {the error}."
+
+Load each tool with `ToolSearch` first if it is not loaded yet. When it is not found, do the Step 5 retry once. When it is still not found, change nothing.
+
+**Then find the action.** Call `mcp__plugin_recce-devloop_recce__list_suggested_actions` and take the `id` of the action whose title is the one the summary printed for that number. When none matches, say so and change nothing for it.
+
+- **"fix A<n>", and the work is a code, test or documentation change in this repository** — do the work in the working tree. Then mark the action done:
+
+  > `mcp__plugin_recce-devloop_recce__update_suggested_action(action_id="<id>", is_done=true)`
+
+  Mark it done only after the change is in the tree. A change you could not make leaves the action open: say what stopped you.
+
+- **"fix A<n>", and the work needs a person** — a talk with a stakeholder, or a decision that is not the developer's to make here. Leave it open, do not mark it done, and say so in one line:
+
+  > A2 needs a person, so I left it open: Ask the billing team whether duplicate invoice ids are expected
+
+- **"delete A<n>"** — delete it, with the developer's reason when they gave one, otherwise "Deleted by the developer in /recce-dev-review":
+
+  > `mcp__plugin_recce-devloop_recce__delete_suggested_action(action_id="<id>", reason="<reason>")`
+
+  Then save its title, so a later round does not create it again. Recce Cloud stops listing a deleted action, so this record is the only place that knows it:
+
+  ```bash
+  python3 ${CLAUDE_PLUGIN_ROOT}/skills/recce-dev-review/scripts/findings.py deleted-action <<'ACTION'
+  <title> | <description>
+  ACTION
+  ```
+
+- **"delete C<n>"** — checks cannot be deleted here. Say so in one line, and give the session link from Step 6, `<host>/launch/<SESSION_ID>`, where the check can be deleted.
+
+Show one line per change that succeeded, under the `Recorded:` lines of Step 7:
+
+> Done: A1 Add a unique test on `invoices.invoice_id`
+> Deleted: A2 Rename `invoices.amt` to `amount_due`
+
+When a call fails for any other reason, do not retry it. Print one line instead: "Not changed: A1, {the error}."
 
 ---
 

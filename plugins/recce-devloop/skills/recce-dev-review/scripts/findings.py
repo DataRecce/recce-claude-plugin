@@ -18,8 +18,13 @@ Args:    read     [--record PATH] [--project-dir PATH]
                   [--record PATH] [--project-dir PATH]
          pr-table [--record PATH] [--session PATH] [--project-dir PATH]
          match-checks --existing PATH
+         actions  --existing PATH [--record PATH] [--project-dir PATH]
+         deleted-action [--record PATH] [--project-dir PATH]
 
-Stdin:   write and match-checks. The agent's output, or just its block. The fenced
+Stdin:   deleted-action. One line, <title> | <description>, as the reviewer's
+         ```recce-suggested-actions block writes it.
+
+         write and match-checks. The agent's output, or just its block. The fenced
          ```recce-findings block is extracted from whatever is given, so the
          caller does not have to cut it out first.
 
@@ -42,9 +47,15 @@ Stdin:   write and match-checks. The agent's output, or just its block. The fenc
          reviewer creates the check itself during the round, so what is
          stored here is the record of which check backs which finding.
 
+         actions reads a fenced ```recce-suggested-actions block, the
+         reviewer's candidate actions. No block means nothing to create. It
+         drops a title already on the session or deleted on this branch.
+
 Stdout:  read      PRIOR_ROUND=<n>
                    <group> <key> <file>        (one per live prior finding)
                    CONCERNS=<comma separated>
+                   DELETED_ACTION=<title>      (one per suggested action the
+                                               developer deleted)
          write     ROUND=<n> FINDINGS=<n> NEW=<n> CARRIED=<n>
                    RETURNED=<n> RESOLVED=<n>
                    RESOLVED_KEY=<key>          (one per newly resolved finding)
@@ -67,6 +78,15 @@ Stdout:  read      PRIOR_ROUND=<n>
          match-checks
                    CREATE=<key> <type> <params>   (no check covers it yet)
                    SKIP=<key> <check_id>          (this check already does)
+         actions   ACTIONS=<n>
+                   ACTION=A<n> <title>         (one pair per action to propose)
+                   DESCRIPTION=A<n> <description>
+                   ALREADY_ON_SESSION=<title>  (one per line dropped as a repeat)
+                   ALREADY_DELETED=<title>     (one per line the developer
+                                               deleted in an earlier round)
+                   OVER_LIMIT=<n>
+         deleted-action
+                   ACTION_DELETED=<title>
 
 Stderr:  ERROR=<message>, one per rejection. Every non-zero exit prints at
          least one ERROR line, and stdout stays empty, except for the
@@ -161,6 +181,14 @@ BLOCK_RE = re.compile(r"^```recce-findings\s*$(.*?)^```\s*$", re.MULTILINE | re.
 CHECK_BLOCK_RE = re.compile(
     r"^```recce-check-params\s*$(.*?)^```\s*$", re.MULTILINE | re.DOTALL
 )
+ACTION_BLOCK_RE = re.compile(
+    r"^```recce-suggested-actions\s*$(.*?)^```\s*$", re.MULTILINE | re.DOTALL
+)
+# More than three and the developer skims the list instead of reading it.
+ACTION_MAX = 3
+# Recce Cloud's own limits. Past them the create call fails.
+ACTION_TITLE_MAX = 255
+ACTION_DESCRIPTION_MAX = 4000
 # The eight types create_check accepts. A type outside this list is refused by
 # the server, and on the cloud path only after the run has been paid for, so it
 # is refused here first.
@@ -496,6 +524,143 @@ def cmd_match_checks(args):
     return 0
 
 
+def fold_title(title):
+    return " ".join(title.lower().split()).rstrip(".")
+
+
+def cmd_actions(args):
+    """Choose which of the reviewer's candidate actions it creates."""
+    try:
+        with open(args.existing) as fh:
+            listed = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("ERROR=cannot read %r -- %s" % (args.existing, exc), file=sys.stderr)
+        return 2
+    if isinstance(listed, dict):
+        listed = listed.get("actions", [])
+    if not isinstance(listed, list):
+        print("ERROR=%r holds no list of actions" % args.existing, file=sys.stderr)
+        return 2
+    # Done actions count too: the developer already settled them.
+    taken = set(
+        fold_title(a["title"])
+        for a in listed
+        if isinstance(a, dict) and isinstance(a.get("title"), str)
+    )
+    branch = current_branch(args.project_dir)
+    record = load_record(
+        args.record or record_path(args.project_dir, branch), args.project_dir, branch
+    )
+    # Recce Cloud stops listing a deleted action, so only the record knows it.
+    deleted = set(fold_title(a["title"]) for a in deleted_actions(record))
+
+    match = ACTION_BLOCK_RE.search(sys.stdin.read())
+    body = match.group(1) if match else ""
+    proposed, errors = [], []
+    for offset, raw in enumerate(body.lstrip("\n").splitlines(), start=1):
+        raw = raw.strip()
+        if not raw:
+            continue
+        title, sep, description = raw.partition("|")
+        title, description = title.strip(), description.strip()
+        if not sep or not title or not description:
+            errors.append(
+                "suggested-actions line %d: expected <title> | <description> -- %r"
+                % (offset, raw)
+            )
+            continue
+        if len(title) > ACTION_TITLE_MAX:
+            errors.append(
+                "suggested-actions line %d: title is %d characters, Recce Cloud "
+                "takes %d" % (offset, len(title), ACTION_TITLE_MAX)
+            )
+        if len(description) > ACTION_DESCRIPTION_MAX:
+            errors.append(
+                "suggested-actions line %d: description is %d characters, Recce "
+                "Cloud takes %d" % (offset, len(description), ACTION_DESCRIPTION_MAX)
+            )
+        proposed.append((title, description))
+    if errors:
+        for message in errors:
+            print("ERROR=%s" % message, file=sys.stderr)
+        return 2
+
+    kept, repeats, refused = [], [], []
+    for title, description in proposed:
+        if fold_title(title) in taken:
+            repeats.append(title)
+            continue
+        if fold_title(title) in deleted:
+            refused.append(title)
+            continue
+        taken.add(fold_title(title))
+        kept.append((title, description))
+    over = max(0, len(kept) - ACTION_MAX)
+    kept = kept[:ACTION_MAX]
+
+    print("ACTIONS=%d" % len(kept))
+    for number, (title, description) in enumerate(kept, start=1):
+        print("ACTION=A%d %s" % (number, title))
+        print("DESCRIPTION=A%d %s" % (number, description))
+    for title in repeats:
+        print("ALREADY_ON_SESSION=%s" % title)
+    for title in refused:
+        print("ALREADY_DELETED=%s" % title)
+    print("OVER_LIMIT=%d" % over)
+    return 0
+
+
+def deleted_actions(record):
+    if record is None:
+        return []
+    return [
+        a
+        for a in record.get("deleted_actions") or []
+        if isinstance(a, dict) and isinstance(a.get("title"), str)
+    ]
+
+
+def cmd_deleted_action(args):
+    """Save the title of a suggested action the developer deleted."""
+    project_dir = args.project_dir
+    branch = current_branch(project_dir)
+    path = args.record or record_path(project_dir, branch)
+    title, _, description = sys.stdin.read().partition("|")
+    title = " ".join(title.split())
+    description = " ".join(description.split())
+    if not title:
+        print("ERROR=expected <title> | <description> on stdin", file=sys.stderr)
+        return 2
+    record = load_record(path, project_dir, branch)
+    if record is None:
+        # An unmeasured round writes no findings record, and its actions
+        # still need one. Round 0 is what `read` reports for no record.
+        record = {
+            "version": RECORD_VERSION,
+            "project": project_dir,
+            "branch": branch,
+            "round": 0,
+            "session_id": "",
+            "updated_at": utc_now(),
+            "findings": [],
+        }
+    actions = [
+        a for a in deleted_actions(record) if fold_title(a["title"]) != fold_title(title)
+    ]
+    actions.append(
+        {
+            "title": title,
+            "description": description,
+            "round": record["round"],
+            "at": utc_now(),
+        }
+    )
+    record["deleted_actions"] = actions
+    write_record(path, record)
+    print("ACTION_DELETED=%s" % title)
+    return 0
+
+
 def validate(lines, project_dir):
     """Return (findings, errors). findings is empty when errors is not."""
     findings, errors, seen = [], [], {}
@@ -596,6 +761,8 @@ def cmd_read(args):
     # Printed on every round, including the first: the agent needs the words to
     # build its keys even when there is no prior round to compare against.
     print("CONCERNS=%s" % ",".join(CONCERNS))
+    for action in deleted_actions(record):
+        print("DELETED_ACTION=%s" % action["title"])
     return 0
 
 
@@ -888,6 +1055,7 @@ def cmd_write(args):
         "session_id": args.session_id,
         "updated_at": now,
         "findings": merged,
+        "deleted_actions": deleted_actions(prior),
     }
     write_record(path, record)
 
@@ -939,6 +1107,15 @@ def main(argv=None):
     matcher = sub.add_parser("match-checks")
     matcher.add_argument("--existing", required=True)
     matcher.set_defaults(handler=cmd_match_checks, project_dir=os.getcwd())
+    actions = sub.add_parser("actions")
+    actions.add_argument("--existing", required=True)
+    actions.add_argument("--record", default=None)
+    actions.add_argument("--project-dir", default=os.getcwd())
+    actions.set_defaults(handler=cmd_actions)
+    deleted = sub.add_parser("deleted-action")
+    deleted.add_argument("--record", default=None)
+    deleted.add_argument("--project-dir", default=os.getcwd())
+    deleted.set_defaults(handler=cmd_deleted_action)
 
     args = parser.parse_args(argv)
     args.project_dir = os.path.abspath(args.project_dir)
