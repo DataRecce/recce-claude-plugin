@@ -557,17 +557,17 @@ Load each tool with `ToolSearch` first if it is not loaded yet. When it is not f
 
 **Then find the action.** Call `mcp__plugin_recce-devloop_recce__list_suggested_actions` and take the `id` of the action whose title is the one the summary printed for that number, without the `, for F<n>` part. When none matches, say so and change nothing for it.
 
-- **"fix A<n>", and the work is a code, test or documentation change in this repository** — first record the finding it comes from as fixed. The summary prints that finding as `for F<n>` after the action's title. Use Step 7's `decide` command and its rules for the note, and show the `Recorded:` line:
+- **"fix A<n>", and the work is a code, test or documentation change in this repository** — do the work in the working tree. A change you could not make leaves the action and its finding as they are: say what stopped you, and stop here for this action.
+
+  When the change is in the tree, record the finding the action comes from as fixed. The summary prints that finding as `for F<n>` after the action's title. Use Step 7's `decide` command and its rules for the note, and show the `Recorded:` line:
 
   ```bash
   python3 ${CLAUDE_PLUGIN_ROOT}/skills/recce-dev-review/scripts/findings.py decide F<n> --state fixed --note "<what the change does>"
   ```
 
-  Without this, `/recce-pr-prep` lists the finding as not decided, although the developer settled it by fixing the action. Then do the work in the working tree, and mark the action done:
+  Without this, `/recce-pr-prep` lists the finding as not decided, although the developer settled it by fixing the action. Then mark the action done:
 
   > `mcp__plugin_recce-devloop_recce__update_suggested_action(action_id="<id>", is_done=true)`
-
-  Mark it done only after the change is in the tree. A change you could not make leaves the action open: say what stopped you.
 
 - **"fix A<n>", and the work needs a person** — a talk with a stakeholder, or a decision that is not the developer's to make here. Leave it open, do not mark it done, and say so in one line:
 
