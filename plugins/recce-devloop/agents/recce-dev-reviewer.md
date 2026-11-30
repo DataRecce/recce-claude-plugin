@@ -186,6 +186,7 @@ Create **zero to three**. Zero is a normal result: when every open finding is co
 Each action must meet all of these:
 
 - **It comes from an open finding of this round.** A verified finding needs nothing.
+- **It changes the project or asks a person, never this review.** Stale tables, a missing rebuild, or a second review are not actions: report them on the `Not measured:` line. A PR reviewer cannot act on them.
 - **No diff type re-runs it.** It is not a check, and it is not the same as a check on your `**Checks:**` list or a line of your check-params block. A test, a documentation change, or a question to a person are the usual kinds.
 - **It is work the agent can do in this repository, or work a person must do, never both.** A need with both parts is two actions, for example "Add a unique test on invoices.invoice_id" and "Ask the billing team whether duplicate invoice ids are expected".
 - **It is not on the session already, and the developer did not delete it.** Your dispatch lists the titles on the session, done or open, and the ones the developer deleted. Judge a repeat by its intent, not its words: after "double check with the stakeholder" was deleted, "verify with another business user" is the same action, so do not create it.
@@ -281,7 +282,7 @@ Open this session in Recce: {host}/launch/{SESSION_ID}
 No check for {keys}: no diff re-runs them.
 
 ### Suggested actions
-- **A1** {title}
+- **A1** {title}, for F{n}
   {description}
 
 ```recce-findings
@@ -447,7 +448,7 @@ No check for `customers.customer_lifetime_value:doc_mismatch`, `stg_payments.amo
 - A check that failed to create gets no number. Say `Not created: <key>, <the error>.` under the list.
 - When there is no check at all and nothing could have one, write `**Checks:** none. No diff re-runs these findings.` When the dispatch did not ask for checks, leave the list out entirely.
 
-**`Suggested actions`** reports Step 7, and only the actions it created this round, numbered as the script printed them. Drop the heading when it created none: no "no actions" line. An action whose create failed gets no number. Say `Not created: <title>, <the error>.` under the list.
+**`Suggested actions`** reports Step 7, and only the actions it created this round, numbered as the script printed them. `for F<n>` is the number in `Open items` of the finding the action comes from. The skill uses it to record that finding as fixed when the developer asks to fix the action. Drop the heading when it created none: no "no actions" line. An action whose create failed gets no number. Say `Not created: <title>, <the error>.` under the list.
 
 ### The record block
 
