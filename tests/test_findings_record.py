@@ -1810,3 +1810,212 @@ def test_a_crash_mid_write_leaves_the_previous_record_intact(tmp_path, monkeypat
 
     assert record.read_text() == before
     assert findings.load_record(str(record), str(project), "") is not None
+
+
+# --- `actions`: which suggested actions reach the developer -------------------
+
+ON_SESSION = {
+    "actions": [
+        {
+            "id": "7d1c2f40-0000-4000-8000-000000000001",
+            "title": "Add a not_null test on finance_revenue.gross_revenue",
+            "description": "The new left join can return NULL.",
+            "is_done": False,
+        },
+        {
+            "id": "7d1c2f40-0000-4000-8000-000000000002",
+            "title": "Confirm the 3500 threshold with finance",
+            "description": "Done in a call on Monday.",
+            "is_done": True,
+        },
+    ]
+}
+
+
+def _actions(tmp_path, block, existing=ON_SESSION):
+    path = tmp_path / "existing-actions.json"
+    path.write_text(json.dumps(existing))
+    return _run(
+        [
+            "actions",
+            "--existing", str(path),
+            "--record", str(tmp_path / "record.json"),
+            "--project-dir", str(tmp_path),
+        ],
+        stdin=block,
+    )
+
+
+def _delete_action(tmp_path, title, description="Why."):
+    return _run(
+        [
+            "deleted-action",
+            "--record", str(tmp_path / "record.json"),
+            "--project-dir", str(tmp_path),
+        ],
+        stdin="%s | %s\n" % (title, description),
+    )
+
+
+def _block(*lines):
+    return "```recce-suggested-actions\n%s\n```\n" % "\n".join(lines)
+
+
+def test_actions_are_numbered_with_their_description(tmp_path):
+    result = _actions(
+        tmp_path,
+        "## Data Review Summary\n\n"
+        + _block("Document the completed-orders rule | schema.yml does not say it."),
+        existing={"actions": []},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "ACTIONS=1\n"
+        "ACTION=A1 Document the completed-orders rule\n"
+        "DESCRIPTION=A1 schema.yml does not say it.\n"
+        "OVER_LIMIT=0\n"
+    )
+
+
+def test_no_block_proposes_nothing(tmp_path):
+    """Zero is a normal result, not an error."""
+    result = _actions(tmp_path, "## Data Review Summary\n")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "ACTIONS=0\nOVER_LIMIT=0\n"
+
+
+def test_an_action_already_on_the_session_is_not_proposed_again(tmp_path):
+    """Case, spacing and a final full stop do not make it a new action.
+    A done action counts too."""
+    result = _actions(
+        tmp_path,
+        _block(
+            "add a NOT_NULL test on  finance_revenue.gross_revenue. | Again.",
+            "Confirm the 3500 threshold with finance | Again.",
+            "Remove the dead status filter | It excludes no rows.",
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "ACTIONS=1\n" in result.stdout
+    assert "ACTION=A1 Remove the dead status filter\n" in result.stdout
+    assert result.stdout.count("ALREADY_ON_SESSION=") == 2
+
+
+def test_the_same_action_twice_in_one_block_is_proposed_once(tmp_path):
+    result = _actions(
+        tmp_path,
+        _block("Remove the dead filter | One.", "remove the dead filter | Two."),
+        existing={"actions": []},
+    )
+
+    assert "ACTIONS=1\n" in result.stdout
+    assert "DESCRIPTION=A1 One.\n" in result.stdout
+
+
+def test_at_most_three_actions_are_proposed(tmp_path):
+    result = _actions(
+        tmp_path,
+        _block(*["Action %d | Why %d." % (n, n) for n in range(1, 6)]),
+        existing=[],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "ACTIONS=3\n" in result.stdout
+    assert "ACTION=A3 Action 3\n" in result.stdout
+    assert "Action 4" not in result.stdout
+    assert "OVER_LIMIT=2\n" in result.stdout
+
+
+def test_a_line_without_a_description_is_rejected(tmp_path):
+    result = _actions(tmp_path, _block("Remove the dead filter"))
+
+    assert result.returncode == 2
+    assert "expected <title> | <description>" in result.stderr
+    assert result.stdout == ""
+
+
+def test_a_title_longer_than_cloud_takes_is_rejected(tmp_path):
+    result = _actions(tmp_path, _block("x" * 256 + " | Why."))
+
+    assert result.returncode == 2
+    assert "title is 256 characters" in result.stderr
+
+
+def test_actions_stop_when_the_session_list_cannot_be_read(tmp_path):
+    """Treating it as empty would propose every action again."""
+    result = _run(
+        ["actions", "--existing", str(tmp_path / "absent.json")],
+        stdin=_block("Remove the dead filter | Why."),
+    )
+
+    assert result.returncode == 2
+    assert "cannot read" in result.stderr
+    assert result.stdout == ""
+
+
+def test_a_deleted_action_is_not_created_again(tmp_path):
+    assert _delete_action(tmp_path, "Check with the stakeholder").returncode == 0
+
+    result = _actions(
+        tmp_path,
+        _block("check with the  stakeholder. | Again.", "Remove the dead filter | Why."),
+        existing={"actions": []},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "ACTIONS=1\n" in result.stdout
+    assert "ACTION=A1 Remove the dead filter\n" in result.stdout
+    assert "ALREADY_DELETED=check with the  stakeholder.\n" in result.stdout
+
+
+def test_read_lists_every_deleted_action(tmp_path):
+    """The reviewer gets these titles, so it can also refuse a reworded one."""
+    _delete_action(tmp_path, "Add a not_null test")
+    _delete_action(tmp_path, "Check with the stakeholder")
+
+    result = _run(
+        ["read", "--record", str(tmp_path / "record.json"), "--project-dir", str(tmp_path)]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith(
+        "DELETED_ACTION=Add a not_null test\n"
+        "DELETED_ACTION=Check with the stakeholder\n"
+    )
+
+
+def test_deleting_the_same_title_twice_keeps_one_entry(tmp_path):
+    _delete_action(tmp_path, "Check with the stakeholder")
+    _delete_action(tmp_path, "check with the stakeholder")
+
+    record = json.loads((tmp_path / "record.json").read_text())
+
+    assert [a["title"] for a in record["deleted_actions"]] == ["check with the stakeholder"]
+
+
+def test_a_new_round_keeps_the_deleted_actions(tmp_path):
+    """write rebuilds the record, and a lost list would create deleted actions again."""
+    project = _project(tmp_path)
+    record = tmp_path / "record.json"
+    _delete_action(tmp_path, "Check with the stakeholder", "Same intent.")
+
+    result = _run(
+        ["write", "--record", str(record), "--project-dir", str(project)],
+        stdin=ROUND_1,
+    )
+
+    assert result.returncode == 0, result.stderr
+    saved = json.loads(record.read_text())
+    assert saved["round"] == 1
+    assert saved["deleted_actions"][0]["title"] == "Check with the stakeholder"
+    assert saved["deleted_actions"][0]["description"] == "Same intent."
+
+
+def test_a_deleted_action_with_no_title_is_refused(tmp_path):
+    result = _delete_action(tmp_path, "")
+
+    assert result.returncode == 2
+    assert not (tmp_path / "record.json").exists()
