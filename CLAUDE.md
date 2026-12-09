@@ -12,7 +12,7 @@ This is a Claude Code plugin marketplace repository for [Recce](https://datarecc
 |--------|-------------|
 | **recce** | Daily dbt workflow plugin — auto-tracks model changes, triggers progressive data validation via MCP |
 | **recce-quickstart** | Guided onboarding for new Recce users (`/recce-setup`, `/recce-pr`, `/recce-check`) |
-| **recce-devloop** | Dev-time review plugin. Uploads the working tree's `target/` to a Recce Cloud dev session and reviews it against the team's Cloud base (`/recce-dev-review`, `/recce-pr-prep`) |
+| **recce-devloop** | Dev-time review plugin. Uploads the working tree's `target/` to a Recce Cloud dev session and reviews it against the team's Cloud base (`/recce-dev-review`, `/recce-pr-prep`, and the `recce-ut-cover` skill for unit test coverage) |
 
 > The internal **recce-dev** plugin (MCP E2E validation, benchmarking, `recce-eval`) lives in the [DataRecce/recce-team](https://github.com/DataRecce/recce-team) repo (`recce-dev/`), not here.
 
