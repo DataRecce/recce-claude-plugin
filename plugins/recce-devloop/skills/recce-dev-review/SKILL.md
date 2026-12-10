@@ -464,7 +464,7 @@ Check whether the agent's output contains `## Data Review Summary`.
 
    **On `Data status: unmeasured`, skip this.** An unmeasured round has nothing to carry, and recording it as an empty round would report every live finding as resolved next time.
 
-2. **Show the developer the summary with the ```recce-findings and ```recce-check-params blocks removed** — everything above them, unchanged. This is about what is displayed, and nothing else: point 1 has already read the whole output. Both blocks are bookkeeping; the developer has no use for either. The `**Checks:**` list and the `Suggested actions` list above them are not blocks: keep them. Add nothing to the summary. When the round created no suggested action, say nothing about actions anywhere, not even inside another line.
+2. **Show the developer the summary with the ```recce-findings and ```recce-check-params blocks removed** — everything above them, unchanged. This is about what is displayed, and nothing else: point 1 has already read the whole output. Both blocks are bookkeeping; the developer has no use for either. The `**Checks:**` list and the `Suggested actions` list above them are not blocks: keep them. Add nothing to the summary except the `### Unit tests` section below. When the round created no suggested action, say nothing about actions anywhere, not even inside another line.
 
 3. When the write printed `RESOLVED_KEY=` lines, add one line under the tables, naming the keys:
 
@@ -503,6 +503,28 @@ Check whether the agent's output contains `## Data Review Summary`.
    The link belongs under `Open items` because it is the tool for investigating those rows. Do not move it to the end, and do not add a second copy there.
 
 Offer nothing else here — no login prompt, since the user is already authenticated, and no local `recce server`, since the data is in the cloud.
+
+### Unit tests
+
+Add this section on every round that reached point 2, whatever the `Data status`. It shows how much of each changed model's logic its dbt unit tests run, measured by the `recce-ut-cover` CLI from `target/` alone.
+
+Get the changed models from the attached session: the modified and the added ones, without the models downstream of them. `state:modified` alone leaves out added models, so keep `state:new`:
+
+> `mcp__plugin_recce-devloop_recce__select_nodes(select="state:modified state:new")`
+
+Load the tool with `ToolSearch` first if it is not loaded yet. Pass the `nodes` list it returns, joined with commas:
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/recce-dev-review/scripts/unit-test-coverage.py --nodes "<node ids>"
+```
+
+The script finds `recce-ut-cover` in `venv/`, `.venv/`, then PATH, runs it on those models only, and writes its files to a temporary directory it removes. Show its output, unchanged, directly above the closing line of point 5. It prints nothing when no node is a model; then leave the section out. When `select_nodes` fails, leave the section out and say nothing.
+
+The section is a report only:
+
+- **Never run `dbt test`, `dbt build`, or any other dbt command for it**, even when a line says `Run dbt test again.` That line is for the developer.
+- **Create no check and no suggested action from it**, and add nothing from it to the reviewer's dispatch.
+- **Do not let it change any other step.** A `Not measured:` line here says nothing about the data review.
 
 ---
 
